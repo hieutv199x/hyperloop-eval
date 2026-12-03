@@ -2,7 +2,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 results/
-TODO.md
 hl-eval.config.json
 tasks/
 checkpoints/
