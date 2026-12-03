@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hl-eval"
+version = "0.1.0"
+description = "Eval tooling for HyperLoop: live-story metrics, checkpoints, context lint, golden tasks"
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=6"]
+
+[project.scripts]
+hl-eval = "hl_eval.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["hl_eval*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
