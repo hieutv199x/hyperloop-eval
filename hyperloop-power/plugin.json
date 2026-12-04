@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hyperloop",
+  "version": "0.1.0",
+  "description": "HyperLoop dev chain: take a story from FSD/LLD to a reviewed merge request through five gated phases, with tests written alongside code slice by slice. Process skills only; platform skills are separate packs.",
+  "author": { "name": "HyperLoop team" },
+  "license": "MIT",
+  "keywords": [
+    "hyperloop",
+    "story",
+    "fsd",
+    "lld",
+    "devspec",
+    "testspec",
+    "triage",
+    "implement story",
+    "tdd",
+    "code review",
+    "merge request"
+  ]
+}
