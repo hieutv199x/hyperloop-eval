@@ -7,7 +7,9 @@ from pathlib import Path
 
 from . import collect as collect_mod
 from . import config, lint as lint_mod, report as report_mod, snapshot as snap, task as task_mod
+from . import affected as affected_mod, compare as compare_mod, gatecheck as gate_mod
 from . import grade as grade_mod
+from .gitwt import git
 from .util import resolve_story, write_json
 
 
@@ -63,17 +65,82 @@ def cmd_task_validate(a, cfg) -> int:
 
 def cmd_grade(a, cfg) -> int:
     result = grade_mod.grade(Path(a.tasks) / a.task, Path(a.repo_dir), repo_name=a.repo, ref=a.ref,
-                             test_cmd=a.test_cmd, timeout=a.timeout, trial=a.trial)
+                             test_cmd=a.test_cmd, timeout=a.timeout, trial=a.trial,
+                             agent_tests=a.agent_tests, cfg=cfg)
     if a.story:
         result["live"] = collect_mod.collect(resolve_story(a.story, cfg), cfg)
+    stat = git(Path(a.repo_dir), "diff", "--numstat", result["base_sha"], result["graded_sha"])
+    diff_lines = sum(int(n) for line in stat.splitlines() for n in line.split("\t")[:2] if n.isdigit())
+    pack_chars = None
+    if a.pack:
+        pack_chars = sum(lint_mod.lint(Path(a.pack), cfg)["sizes"].values())
+    result["cost"] = {"tokens": a.tokens, "minutes": a.minutes, "diff_lines": diff_lines,
+                      "gate_attempts": ((result.get("live") or {}).get("gate") or {}).get("attempts"),
+                      "pack_chars": pack_chars}
     out = Path(a.out) / "graded" / f"{result['task']}__{result['repo']}__t{a.trial}.json"
     write_json(out, result)
     ht, f = result["hidden_tests"], result["files"]
     print(f"wrote {out}")
     print(f"hidden tests: {'not run' if ht['passed'] is None else ('PASS' if ht['passed'] else 'FAIL')}; "
           f"gold files touched: {len(f['gold']) - len(f['missing'])}/{len(f['gold'])}; extra files: {len(f['extra'])}")
+    at = result.get("agent_tests")
+    if at:
+        print(f"agent tests: {at['verdict']} ({len(at['files'])} files)")
+    if a.tokens is None and a.minutes is None:
+        print("note: no cost recorded (--tokens, --minutes); compare will not be able to weigh cost")
     for note in result["notes"]:
         print(f"note: {note}")
+    return 0
+
+
+def cmd_gate_check(a, cfg) -> int:
+    result = gate_mod.gate_check(Path(a.tasks) / a.task, Path(a.repo_dir), repo_name=a.repo, gate_cmd=a.gate_cmd,
+                                 agent_ref=a.agent_ref, timeout=a.timeout, cfg=cfg)
+    out = Path(a.out) / "gate" / f"{result['task']}__{result['repo']}.json"
+    write_json(out, result)
+    print(f"wrote {out}")
+    print(f"tests from: {result['tests_from']}")
+    print(f"clean code: {'PASS' if result['clean']['passed'] else 'FAIL'}")
+    for b in result["bugs"]:
+        state = "did not apply" if not b["applied"] else ("caught" if b["caught"] else "MISSED")
+        print(f"  {b['name']}: {state}")
+    print(f"caught {result['caught']}/{result['total']}")
+    for note in result["notes"]:
+        print(f"note: {note}")
+    return 0 if result["clean"]["passed"] else 1
+
+
+def cmd_restore(a, cfg) -> int:
+    checkpoint = Path(a.tasks) / a.task / "checkpoints" / a.phase
+    direct = Path(a.story).expanduser()
+    root = Path(cfg["us_ready_root"]).expanduser()
+    dest = direct if (direct.is_absolute() or direct.exists()) else root / a.story
+    print(f"restored {snap.restore(checkpoint, dest, root, force=a.force)}")
+    return 0
+
+
+def cmd_affected(a, cfg) -> int:
+    files = list(a.files)
+    if a.git:
+        files += [f for f in git(Path(a.pack), "diff", "--name-only", a.git, "--", ".").splitlines() if f]
+    if not files:
+        raise ValueError("no files given (pass paths, or --git REF with --pack DIR)")
+    result = affected_mod.affected(files, cfg, Path(a.tasks))
+    print(json.dumps(result, indent=2, ensure_ascii=False) if a.json else affected_mod.render(result), end="")
+    return 0
+
+
+def cmd_compare(a, cfg) -> int:
+    for d in (a.before, a.after):
+        if not Path(d).is_dir():
+            raise NotADirectoryError(d)
+    result = compare_mod.compare(Path(a.before), Path(a.after))
+    text = json.dumps(result, indent=2, ensure_ascii=False) + "\n" if a.json else compare_mod.render(result)
+    if a.out:
+        Path(a.out).write_text(text, encoding="utf-8")
+        print(f"wrote {a.out}")
+    else:
+        print(text, end="")
     return 0
 
 
@@ -88,7 +155,7 @@ def cmd_report(a, cfg) -> int:
 
 
 def cmd_not_built(a, cfg) -> int:
-    print(f"'{a.cmd}' is not built yet (see README: wave 2 and 3).", file=sys.stderr)
+    print(f"'{a.cmd}' is not built yet (needs Kiro CLI headless; see TODO.md).", file=sys.stderr)
     return 2
 
 
@@ -144,19 +211,56 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=int, default=1800)
     s.add_argument("--trial", type=int, default=1)
     s.add_argument("--story", help="also attach collect output for this story dir or key")
+    s.add_argument("--agent-tests", action="store_true",
+                   help="also check the agent's own tests: red on base_sha, green on the gold code")
+    s.add_argument("--tokens", type=int, help="tokens this run used, read from Kiro (cost)")
+    s.add_argument("--minutes", type=float, help="wall-clock minutes of the run (cost)")
+    s.add_argument("--pack", help="context pack dir used for the run; its size is recorded as cost")
+    s.add_argument("--tasks", default="tasks")
+    s.add_argument("--out", default="results", help="results dir; use one per variant, e.g. results/baseline")
+    s.set_defaults(fn=cmd_grade)
+
+    s = sub.add_parser("gate-check", help="does the gate catch each diff in a task's injected-bugs/")
+    s.add_argument("task", help="task id")
+    s.add_argument("--repo-dir", required=True, help="git checkout of the service")
+    s.add_argument("--repo", help="repo name in task.yaml (needed when the task has several)")
+    s.add_argument("--gate-cmd", help="gate command; default gate_cmd, then test_cmd, from task.yaml")
+    s.add_argument("--agent-ref", help="use the test files the agent wrote at this ref instead of hidden tests")
+    s.add_argument("--timeout", type=int, default=1800)
     s.add_argument("--tasks", default="tasks")
     s.add_argument("--out", default="results")
-    s.set_defaults(fn=cmd_grade)
+    s.set_defaults(fn=cmd_gate_check)
+
+    s = sub.add_parser("restore", help="copy a task checkpoint back into a story dir to re-run one phase")
+    s.add_argument("task", help="task id")
+    s.add_argument("--phase", required=True, choices=snap.PHASES)
+    s.add_argument("--story", required=True, help="story key under us_ready_root, or a path")
+    s.add_argument("--force", action="store_true", help="replace a non-empty story dir under us_ready_root")
+    s.add_argument("--tasks", default="tasks")
+    s.set_defaults(fn=cmd_restore)
+
+    s = sub.add_parser("affected", help="which phases and tasks to re-run for changed pack files")
+    s.add_argument("files", nargs="*", help="changed skill or steering files")
+    s.add_argument("--git", metavar="REF", help="take the files changed since REF in --pack")
+    s.add_argument("--pack", default=".", help="context pack dir (a git checkout) for --git")
+    s.add_argument("--tasks", default="tasks")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_affected)
+
+    s = sub.add_parser("compare", help="benefit and cost of a change: two results dirs side by side")
+    s.add_argument("before", help="results dir of the baseline")
+    s.add_argument("after", help="results dir of the variant")
+    s.add_argument("--out")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_compare)
 
     s = sub.add_parser("report", help="baseline table from collected results")
     s.add_argument("--results", default="results")
     s.add_argument("--out")
     s.set_defaults(fn=cmd_report)
 
-    for name, text in (("gate-check", "wave 2: grade the hard gate on injected bugs"),
-                       ("run", "wave 3: replay a phase with Kiro headless")):
-        s = sub.add_parser(name, help=text + " (not built yet)")
-        s.set_defaults(fn=cmd_not_built)
+    s = sub.add_parser("run", help="replay a phase with Kiro headless (not built yet)")
+    s.set_defaults(fn=cmd_not_built)
     return p
 
 

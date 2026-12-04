@@ -12,15 +12,31 @@ def _rate(values: list) -> str:
     return f"{sum(1 for v in known if v)}/{len(known)}" if known else "n/a"
 
 
+def _cell(v) -> str:
+    return "-" if v is None else str(v)
+
+
+def _gates(rows: list[dict]) -> list[str]:
+    lines = [f"# Gate checks ({len(rows)})", "", "| Task | Repo | Tests from | Clean code | Caught | Missed |",
+             "| --- | --- | --- | --- | --- | --- |"]
+    for r in rows:
+        missed = ", ".join(b["name"] for b in r["bugs"] if b["applied"] and not b["caught"]) or "-"
+        lines.append(f"| {r['task']} | {r['repo']} | {r['tests_from']} | "
+                     f"{'pass' if r['clean']['passed'] else 'FAIL'} | {r['caught']}/{r['total']} | {missed} |")
+    return lines + [""]
+
+
 def _graded(rows: list[dict]) -> list[str]:
     lines = [f"# Graded runs ({len(rows)})", "",
-             "| Task | Tier | Repo | Trial | Hidden tests | Gold files touched | Extra files |",
-             "| --- | --- | --- | --- | --- | --- | --- |"]
+             "| Task | Tier | Repo | Trial | Hidden tests | Gold files touched | Extra files | Agent tests | Tokens | Minutes |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in rows:
         ht, f = r["hidden_tests"], r["files"]
         tests = "not run" if ht["passed"] is None else ("pass" if ht["passed"] else "fail")
         lines.append(f"| {r['task']} | {r.get('tier') or '?'} | {r['repo']} | {r['trial']} | {tests} | "
-                     f"{len(f['gold']) - len(f['missing'])}/{len(f['gold'])} | {len(f['extra'])} |")
+                     f"{len(f['gold']) - len(f['missing'])}/{len(f['gold'])} | {len(f['extra'])} | "
+                     f"{(r.get('agent_tests') or {}).get('verdict', '-')} | "
+                     f"{_cell((r.get('cost') or {}).get('tokens'))} | {_cell((r.get('cost') or {}).get('minutes'))} |")
     by_task: dict[str, list] = {}
     for r in rows:
         by_task.setdefault(r["task"], []).append(r["hidden_tests"]["passed"])
@@ -34,9 +50,10 @@ def report(results_dir: Path) -> str:
     docs = [r for r in (read_json(p) for p in sorted(Path(results_dir).rglob("*.json"))) if isinstance(r, dict)]
     graded = [r for r in docs if r.get("kind") == "graded_run"]
     rows = [r for r in docs if r.get("kind") == "live_story"]
-    if not rows and not graded:
+    gates = [r for r in docs if r.get("kind") == "gate_check"]
+    if not rows and not graded and not gates:
         return f"No live_story or graded_run results under {results_dir}\n"
-    head = _graded(graded) if graded else []
+    head = (_graded(graded) if graded else []) + (_gates(gates) if gates else [])
     if not rows:
         return "\n".join(head)
     return "\n".join(head) + ("\n" if head else "") + _live(rows)

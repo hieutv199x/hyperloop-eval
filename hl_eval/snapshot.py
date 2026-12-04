@@ -41,3 +41,27 @@ def verify(checkpoint: Path) -> list[str]:
         elif sha256_file(p) != digest:
             problems.append(f"{checkpoint}: {rel} changed since snapshot")
     return problems
+
+
+def restore(checkpoint: Path, story_dir: Path, safe_root: Path, force: bool = False) -> Path:
+    """Copy a checkpoint back into a story dir so a phase can be re-run from it.
+
+    An existing story dir is replaced only with force, and only when it lives
+    under safe_root (the global .us-ready root): this never deletes a directory
+    somewhere else on disk.
+    """
+    checkpoint, story_dir = Path(checkpoint), Path(story_dir).expanduser()
+    if not checkpoint.is_dir():
+        raise NotADirectoryError(f"{checkpoint}: no such checkpoint")
+    problems = verify(checkpoint)
+    if problems:
+        raise ValueError("checkpoint is not intact: " + "; ".join(problems[:3]))
+    if story_dir.exists() and any(story_dir.iterdir()):
+        if not force:
+            raise FileExistsError(f"{story_dir} exists and is not empty (use --force to replace it)")
+        root = Path(safe_root).expanduser().resolve()
+        if root not in story_dir.resolve().parents:
+            raise ValueError(f"refusing to replace {story_dir}: it is not under {root}")
+        shutil.rmtree(story_dir)
+    shutil.copytree(checkpoint, story_dir, ignore=shutil.ignore_patterns(MANIFEST), dirs_exist_ok=True)
+    return story_dir
